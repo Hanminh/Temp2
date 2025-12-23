@@ -1,0 +1,12 @@
+data/tiennv_vietnamese_corpus/vietnamese-corpus/data/train-00000-of-00025-21d4dafe8af77abb.parquet
+*.txt
+*.parquet
+*.csv
+*.json
+venv/*
+test*.*
+*.ipynb
+soe_vinorm
+tokenizer
+process_data
+*.pyc
