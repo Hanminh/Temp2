@@ -1,0 +1,134 @@
+import os
+import string
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
+
+from tqdm import tqdm
+import sentencepiece as spm
+
+from soe_vinorm import SoeNormalizer
+import soe_vinorm
+
+from utils.norm_time import normalize_time
+from utils.norm_letter_number import normalize_letter_number
+from utils.norm_bit_unit import normalize_bit_unit
+
+
+SPM_MODEL = '/minhth11/KenLM/tokenizer/tokenizer.model'
+
+INPUT_TXT_FOLDER = '/minhth11/KenLM/data/viettel'  
+OUTPUT_FILE = '/minhth11/KenLM/process_data/viettel/output.txt'
+
+BATCH_SIZE = 50_000
+CHUNKSIZE = 500
+MAX_WORKERS = 10
+
+
+
+sp = None
+normalizer = None
+translator = None
+
+
+def init_worker(spm_model):
+    global sp, normalizer, translator
+
+    sp = spm.SentencePieceProcessor()
+    sp.load(spm_model)
+
+    normalizer = SoeNormalizer(
+        expand_sequence=False,
+        expand_urle=False
+    )
+
+    translator = str.maketrans("", "", string.punctuation)
+
+
+
+def process_sentence(sent: str):
+    try:
+        sent = sent.strip()
+        if not sent:
+            return None
+
+        sent = normalize_time(sent)
+        sent = normalizer.normalize(sent)
+        sent = normalize_letter_number(sent)
+
+        sent = sent.lower()
+        sent = sent.translate(translator)
+        sent = normalize_bit_unit(sent)
+        tokens = sp.encode(sent, out_type=int)
+        if any(t == sp.unk_id() for t in tokens):
+            return None
+
+        return " ".join(sent.split())
+
+    except Exception:
+        return None
+
+
+def read_txt_in_batches(path, batch_size):
+    batch = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            batch.append(line.rstrip("\n"))
+            if len(batch) >= batch_size:
+                yield batch
+                batch = []
+        if batch:
+            yield batch
+
+
+def main():
+    print("soe_vinorm version:", soe_vinorm.__version__)
+    print(f"Input folder: {INPUT_TXT_FOLDER}")
+    print(f"Output file: {OUTPUT_FILE}")
+
+    txt_files = sorted(
+        os.path.join(INPUT_TXT_FOLDER, f)
+        for f in os.listdir(INPUT_TXT_FOLDER)
+        if f.endswith(".txt")
+    )
+
+    print(f"Found {len(txt_files)} txt files")
+
+    num_workers = min(MAX_WORKERS, os.cpu_count() or 1)
+    print(f"Using {num_workers} workers")
+
+    total_written = 0
+
+    with ProcessPoolExecutor(
+        max_workers=num_workers,
+        initializer=init_worker,
+        initargs=(SPM_MODEL,)
+    ) as executor, open(OUTPUT_FILE, "w", encoding="utf-8") as fout:
+
+        for txt_path in txt_files:
+            print(f"\nProcessing: {os.path.basename(txt_path)}")
+
+            for batch in read_txt_in_batches(txt_path, BATCH_SIZE):
+                for sent in tqdm(
+                    executor.map(
+                        process_sentence,
+                        batch,
+                        chunksize=CHUNKSIZE
+                    ),
+                    total=len(batch),
+                    desc=os.path.basename(txt_path)
+                ):
+                    if sent:
+                        fout.write(sent + "\n")
+                        total_written += 1
+
+            print(
+                f"Finished {os.path.basename(txt_path)} "
+                f"| cumulative written: {total_written}"
+            )
+
+    print(f"\nALL DONE | total sentences written: {total_written}")
+
+
+if __name__ == "__main__":
+    mp.set_start_method("spawn", force=True)
+    main()
